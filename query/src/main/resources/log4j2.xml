@@ -1,0 +1,164 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  monitorInterval="60": 每60秒自动检测并热加载配置，无需重启服务
+  status="WARN": 屏蔽Log4j2框架自身的详细调试日志，只打印WARN及以上
+-->
+<configuration status="WARN" monitorInterval="60">
+
+    <!-- 全局属性配置 -->
+    <properties>
+        <!-- 日志存储根目录，可根据容器/服务器路径调整 -->
+        <property name="LOG_HOME">./logs</property>
+
+        <!--
+          【性能死穴】：生产环境必须彻底删除 %L (行号) 和 %M (方法名)
+          %d:时间, %t:线程名, %p:级别, %c{1.}:类名缩写(只保留最后一位), %m:业务消息, %n:换行
+        -->
+        <property name="LOG_PATTERN">%d{yyyy-MM-dd HH:mm:ss.SSS} [%t] %-5p %c{1.} - %m%n</property>
+
+        <property name="CONSOLE_PATTERN">%d{yyyy-MM-dd HH:mm:ss.SSS} [%t] %highlight{%-5p} %cyan{%c{1.}} - %m%n</property>
+    </properties>
+
+    <appenders>
+        <Console name="Console" target="SYSTEM_OUT">
+            <!--
+              disableAnsi="false": 开启彩色日志显示。若在不支持 ANSI 颜色的老旧控制台查看，可设为 true 屏蔽乱码。
+              noConsoleNoAnsi="true": 如果没有检测到标准的 TTY 终端（比如后台脱机运行），自动关闭颜色代码，节约 I/O。
+            -->
+            <PatternLayout pattern="${CONSOLE_PATTERN}" disableAnsi="false"/>
+        </Console>
+        <!-- ==================== 1. 全量应用日志 (INFO及以上) ==================== -->
+        <RollingFile name="AppInfoAppender"
+                     fileName="${LOG_HOME}/app.log"
+                     filePattern="${LOG_HOME}/archive/app-%d{yyyy-MM-dd}-%i.log.gz"> <!-- .gz结尾会自动异步压缩 -->
+
+            <!-- 拒绝过低的调试日志，只保留INFO及以上 -->
+            <LevelMatchFilter level="INFO" onMatch="ACCEPT" onMismatch="DENY"/>
+            <PatternLayout pattern="${LOG_PATTERN}" charset="UTF-8" />
+
+            <Policies>
+                <!-- 每天凌晨 0 点自动滚动切分 -->
+                <TimeBasedTriggeringPolicy interval="1" modulate="true" />
+                <!-- 单个文件超过 100MB 自动分块滚动，避免大文件导致I/O卡顿 -->
+                <SizeBasedTriggeringPolicy size="100 MB" />
+            </Policies>
+
+            <!-- 自动清理策略：防止磁盘爆满 -->
+            <DefaultRolloverStrategy max="100">
+                <!-- 每次触发滚动时，自动删除 30 天前的旧日志压缩包 -->
+                <Delete basePath="${LOG_HOME}/archive" maxDepth="1">
+                    <IfFileName glob="app-*.log.gz" />
+                    <IfLastModified age="30d" />
+                </Delete>
+            </DefaultRolloverStrategy>
+        </RollingFile>
+
+        <!-- ==================== 2. 独立错误日志 (ERROR及以上) ==================== -->
+        <!-- 将错误日志单独剥离，极大方便线上报警系统监控和监控工程师排查 -->
+        <RollingFile name="AppErrorAppender"
+                     fileName="${LOG_HOME}/error.log"
+                     filePattern="${LOG_HOME}/archive/error-%d{yyyy-MM-dd}-%i.log.gz">
+
+            <Filters>
+<!--                ACCEPT 立即放行 DENY 当场击毙 NEUTRAL 中立/观察-->
+                <ThresholdFilter level="ERROR" onMatch="ACCEPT" onMismatch="DENY"/>
+            </Filters>
+            <PatternLayout pattern="${LOG_PATTERN}" charset="UTF-8" />
+
+            <Policies>
+                <TimeBasedTriggeringPolicy interval="1" modulate="true" />
+                <SizeBasedTriggeringPolicy size="50 MB" />
+            </Policies>
+            <DefaultRolloverStrategy max="50">
+                <Delete basePath="${LOG_HOME}/archive" maxDepth="1">
+                    <IfFileName glob="error-*.log.gz" />
+                    <IfLastModified age="30d" />
+                </Delete>
+            </DefaultRolloverStrategy>
+        </RollingFile>
+
+        <!-- 2.2 核心：动态路由 Appender -->
+        <Routing name="RoutingAppender">
+            <!--
+              【高能避坑配置】：闲置路由自动清理策略
+              随着系统运行，MDC中的租户/商户ID可能会有成千上万个。
+              timeToLive="15" timeUnit="minutes" 表示：只要某个动态生成的日志文件超过 15 分钟没有新日志写入，
+              Log4j2 会自动从内存中销毁该 Appender 实例并关闭文件句柄，防止内存溢出(OOM)和句柄耗尽！
+            -->
+            <IdlePurgePolicy timeToLive="15" timeUnit="minutes"/>
+            <!--
+              $${ctx:tenantId:-default}:
+              双美元符号表示延迟解析。运行时动态获取线程上下文(MDC)中的 tenantId；
+              若 MDC 中没有 tenantId 或为 null，则默认将字符串设为 "default"。
+            -->
+            <Routes pattern="$${ctx:tenantId:-default}">
+
+                <!-- 路由分支 A：精确匹配。当没有传租户ID时，pattern求值得到 "default"，精准路由到此文件 -->
+                <Route key="default">
+                    <RollingFile name="DefaultFileAppender"
+                                 fileName="${LOG_HOME}/tenant-default.log"
+                                 filePattern="${LOG_HOME}/archive/tenant-default-%d{yyyy-MM-dd}-%i.log.gz">
+                        <ThresholdFilter level="INFO" onMatch="ACCEPT" onMismatch="DENY"/>
+                        <PatternLayout pattern="${LOG_PATTERN}" charset="UTF-8"/>
+                        <Policies>
+                            <TimeBasedTriggeringPolicy interval="1" modulate="true"/>
+                            <SizeBasedTriggeringPolicy size="50 MB"/>
+                        </Policies>
+                        <DefaultRolloverStrategy max="20"/>
+                    </RollingFile>
+                </Route>
+
+                <!-- 路由分支 B：动态模板。不写 key 属性的 Route 就是通配模板。
+                     当传入实际租户ID（如 tenantA、tenantB）且找不到精确匹配的 key 时，会滑落到此节点。
+                     Log4j2 会自动在内存中克隆此模板，并动态生成对应的物理日志文件。 -->
+                <Route>
+                    <!-- fileName 中通过 ${ctx:tenantId} 动态生成不同的文件名 -->
+                    <RollingFile name="TenantFileAppender-${ctx:tenantId}"
+                                 fileName="${LOG_HOME}/tenant-${ctx:tenantId}.log"
+                                 filePattern="${LOG_HOME}/archive/tenant-${ctx:tenantId}-%d{yyyy-MM-dd}-%i.log.gz">
+                        <ThresholdFilter level="INFO" onMatch="ACCEPT" onMismatch="DENY"/>
+                        <PatternLayout pattern="${LOG_PATTERN}" charset="UTF-8"/>
+
+                        <!-- 动态文件同样支持按天、按大小滚动归档，并自动开启后台 Gzip 压缩 -->
+                        <Policies>
+                            <TimeBasedTriggeringPolicy interval="1" modulate="true"/>
+                            <SizeBasedTriggeringPolicy size="100 MB"/>
+                        </Policies>
+
+                        <!-- 历史归档清理：每个动态生成的租户文件，最多保留 30 天的历史压缩包 -->
+                        <DefaultRolloverStrategy max="50">
+                            <Delete basePath="${LOG_HOME}/archive" maxDepth="1">
+                                <IfFileName glob="tenant-*.log.gz" />
+                                <IfLastModified age="30d" />
+                            </Delete>
+                        </DefaultRolloverStrategy>
+                    </RollingFile>
+                </Route>
+
+            </Routes>
+        </Routing>
+    </appenders>
+
+    <loggers>
+        <!--
+          三方框架日志优化：
+          生产环境应将 Spring, Tomcat, MyBatis 等日志设为 WARN/INFO，
+          避免被框架底层的海量心跳或数据库映射日志灌满磁盘
+        -->
+<!--        <logger name="com.zaxxer" level="DEBUG" additivity="false">-->
+<!--            <appender-ref ref="Console" />-->
+<!--        </logger>-->
+        <logger name="com.qin" level="DEBUG">
+            <appender-ref ref="Console" />
+        </logger>
+        <!--
+          全局 Root 配置：
+          注意：这里千万不要配置 <Console> Appender，高并发下标准输出会导致强同步阻塞
+        -->
+        <root level="INFO">
+<!--            <appender-ref ref="AppInfoAppender" />-->
+<!--            <appender-ref ref="AppErrorAppender" />-->
+            <appender-ref ref="RoutingAppender" />
+        </root>
+    </loggers>
+</configuration>

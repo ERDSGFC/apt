@@ -14,7 +14,6 @@ import java.util.*;
 
 // 1. 利用 AutoService 自动注册这个处理器到 javac 编译器中
 @AutoService(Processor.class)
-// 2. 指定该处理器只处理 @GenerateFactory 注解
 @SupportedAnnotationTypes("com.qin.commons.annotations.DbResult")
 // 3. 支持最新的 Java 版本
 @SupportedSourceVersion(SourceVersion.RELEASE_25)
@@ -34,6 +33,7 @@ public class DBProcess extends AbstractProcessor {
 
     @Override
     public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment roundEnv) {
+        messager.printMessage(Diagnostic.Kind.NOTE, "进入process");
         // 4. 遍历所有被打上了 @GenerateFactory 注解的类
         for (Element element : roundEnv.getElementsAnnotatedWith(DbResult.class)) {
             if (element.getKind() != ElementKind.RECORD && element.getKind() != ElementKind.CLASS) {

@@ -45,4 +45,21 @@
             <artifactId>log4j-slf4j2-impl</artifactId>
         </dependency>
     </dependencies>
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <version>3.15.0</version>
+                <configuration>
+                    <release>25</release>
+                    <source>25</source>
+                    <parameters>true</parameters>
+                    <annotationProcessors>
+                        <annotationProcessor>com.qin.commons.DBProcess</annotationProcessor>
+                    </annotationProcessors>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
 </project>

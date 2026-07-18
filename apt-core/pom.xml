@@ -12,6 +12,9 @@
     <artifactId>apt-core</artifactId>
 
     <properties>
+<!--        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>-->
+<!--        <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>-->
+<!--        <maven.compiler.encoding>UTF-8</maven.compiler.encoding>-->
         <maven.compiler.source>25</maven.compiler.source>
         <maven.compiler.target>25</maven.compiler.target>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
@@ -33,4 +36,33 @@
             <artifactId>javapoet</artifactId>
         </dependency>
     </dependencies>
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <configuration>
+                    <release>25</release>
+                    <source>25</source>
+                    <parameters>true</parameters>
+                    <annotationProcessors>
+                        <annotationProcessor>com.qin.commons.DBProcess</annotationProcessor>
+                    </annotationProcessors>
+                    <annotationProcessorPaths>
+                        <path>
+                            <groupId>com.qin.hi</groupId>
+                            <artifactId>apt-annotations</artifactId>
+                        </path>
+                    </annotationProcessorPaths>
+                    <!--                    <annotationProcessorPaths>-->
+                    <!--                        <path>-->
+                    <!--                            <groupId>org.projectlombok</groupId>-->
+                    <!--                            <artifactId>lombok</artifactId>-->
+                    <!--                            <version>${lombok.version}</version>-->
+                    <!--                        </path>-->
+                    <!--                    </annotationProcessorPaths>-->
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
 </project>
