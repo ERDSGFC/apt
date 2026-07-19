@@ -173,57 +173,95 @@ class DBProcessTest {
     // ============================================================
 
     /**
-     * 编译一段 Java 源码，使用 DBProcess 作为注解处理器，
-     * 返回生成的源文件名 -> 源内容的映射。
+     * 在 JVM 内存中编译一段 Java 源码，让 DBProcess 注解处理器介入，
+     * 并捕获生成的 .java 文件内容。
+     *
+     * 整体流程：
+     *   源码字符串  →  JavaCompiler  →  DBProcess  →  生成的 Factory 源码  →  返回 Map
+     *
+     * @param className  全限定类名，如 "test.User"，用于命名虚拟源文件
+     * @param sourceCode 待编译的 Java 源码文本
+     * @return "全限定类名 → 生成的源文件内容" 映射
      */
-    private Map<String, String> runProcessor(String className, String sourceCode) throws IOException {
+    private Map<String, String> runProcessor
+    (String className, String sourceCode) throws IOException {
+        // ① 拿系统自带的 javac 编译器实例
+        //    ToolProvider 会找到当前运行 JVM 对应的编译器（JDK 才有，JRE 返回 null）
         JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
         if (compiler == null) {
+            // JDK 才有 javac，JRE 没有——这里做个保底检查
             throw new IllegalStateException("无法获取系统 JavaCompiler，请确认使用 JDK 而非 JRE 运行测试");
         }
 
+        // ② 诊断收集器：就像一个 "错误/警告收集篮子"，编译过程中的所有 NOTE/WARNING/ERROR 都会掉进来
         DiagnosticCollector<JavaFileObject> diagnostics = new DiagnosticCollector<>();
 
-        // 标准文件管理器
-        try (StandardJavaFileManager fileManager = compiler.getStandardFileManager(diagnostics, null, StandardCharsets.UTF_8)) {
+        // ③ 标准文件管理器：javac 用它来读源文件、写 class 文件
+        //    try-with-resources 保证编译完自动关闭
+        try (StandardJavaFileManager fileManager =
+                     compiler.getStandardFileManager(diagnostics, null, StandardCharsets.UTF_8)) {
 
-            // 创建一个虚拟文件管理器，用于捕获生成的源文件
+            // ④ 用自定义的 GeneratedFileManager 包一层
+            //    目的：拦截 javac 写出的 .java 文件（即 DBProcess 生成的 Factory）
+            //    ForwardingJavaFileManager 是装饰器模式——所有方法默认透传给被包装的 fileManager
+            //    我们只重写 getJavaFileForOutput()，源文件(.java)的写入被截获存入内存
             GeneratedFileManager gfm = new GeneratedFileManager(fileManager);
 
-            // JDK 25 新 API：静态工厂创建内存中的源文件
+            // ⑤ 把源码字符串包装成一个 "虚拟 Java 源文件"
+            //    SimpleJavaFileObject.forSource() 是 JDK 25 新增的静态工厂方法
+            //    第一个参数是 URI（文件名必须与 public class 名一致，否则 javac 报错）
+            //    第二个参数就是源码内容
             String simpleName = className.substring(className.lastIndexOf('.') + 1);
-            JavaFileObject sourceFile = SimpleJavaFileObject.forSource(URI.create(simpleName + ".java"), sourceCode);
+            JavaFileObject sourceFile =
+                    SimpleJavaFileObject.forSource(URI.create(simpleName + ".java"), sourceCode);
 
-            // 查找注解处理器
-            // 方式: 把 DBProcess 编译到 classpath 中，编译器自动发现 META-INF/services
-            // 编译选项
+            // ⑥ 编译选项
             List<String> options = List.of(
-                    "--release", "25",
-                    "-classpath", buildClasspath()
+                    "--release", "25",        // 目标 Java 25，限制只能使用 SE API
+                    "-classpath", buildClasspath()  // 告诉 javac 去哪找依赖（DbResult 注解、JavaPoet 等）
             );
 
+            // ⑦ 创建编译任务
+            //    compiler.getTask() 的参数依次是：
+            //    - errStream : 编译错误输出流，null = 用 diagnostics 收集
+            //    - fileManager : 文件管理器，用我们包装过的 gfm 来截获生成文件
+            //    - diagnostics : 诊断收集器
+            //    - options : 编译选项
+            //    - classes : 指定要处理的注解类名（传 null，后面通过 setProcessors 指定）
+            //    - compilationUnits : 要编译的源文件列表
             JavaCompiler.CompilationTask task = compiler.getTask(
-                    null,           // writer
-                    gfm,            // fileManager — 捕获生成文件
-                    diagnostics,
-                    options,
-                    null,           // classes
-                    List.of(sourceFile)
+                    null,               // errStream
+                    gfm,                // fileManager —— 核心：拦截生成文件！
+                    diagnostics,        // 诊断收集器
+                    options,            // 编译选项
+                    null,               // 不在这里指定注解处理器
+                    List.of(sourceFile) // 只编译这一个虚拟源文件
             );
 
-            // 显式设置注解处理器
+            // ⑧ 显式把 DBProcess 塞进编译管线
+            //    如果不调用这行，javac 会从 classpath 的 META-INF/services 自动发现处理器
+            //    显式设置更可控——保证测试只跑我们自己的处理器，不受 classpath 上其他处理器干扰
             task.setProcessors(List.of(new DBProcess()));
 
+            // ⑨ 真正执行编译！
+            //    call() 是同步的，返回 true = 编译成功，false = 有错误
+            //    此时 DBProcess 的 init() → process() → generateFactoryClass() 依次被调用
             boolean success = task.call();
 
-            // 打印编译诊断信息
+            // ⑩ 把编译过程中收集到的所有诊断信息（NOTE/WARNING/ERROR）打印出来
+            //     便于测试失败时排查原因
             diagnostics.getDiagnostics().forEach(d ->
                     System.out.println("  [编译诊断] " + d.getKind() + ": " + d.getMessage(null)));
 
             if (!success) {
+                // 即使编译失败也继续——有些测试用例（如非 class 类型上放注解）
+                // 就是故意让编译失败，但我们仍想检查有没有生成文件
                 System.out.println("编译失败 (可能是故意测试边界情况，继续收集生成的源文件)");
             }
 
+            // ⑪ 返回收集到的所有生成源文件
+            //     key   = "test.UserFactory"（全限定类名）
+            //     value = 生成的 .java 文件内容
             return gfm.generatedSources;
         }
     }
@@ -305,49 +343,154 @@ class DBProcessTest {
     }
 
 
-
     // ============================================================
     // 辅助类: 捕获生成源文件的 FileManager
     // ============================================================
+
+    /**
+     * 自定义文件管理器 —— 核心目的：劫持注解处理器生成的 .java 文件，不让它们落到磁盘。
+     *
+     * 为什么需要它？
+     * ────────────────────────────────────────────────────────────
+     * DBProcess 调用 `filer.createSourceFile()` 生成 Factory 源码时，
+     * javac 会委托 FileManager 去写这个文件。
+     * 默认的 FileManager 会写到磁盘（target/generated-sources/...），
+     * 但测试里我们想要的是：直接拿到生成内容，在内存里断言，不去碰磁盘。
+     *
+     * 所以这里用一个自定义 FileManager 来 "欺骗" javac ——
+     * 当 javac 说 "帮我创建文件 xxx.java" 时，我们返回一个虚拟文件对象(GeneratedSource)，
+     * 它实际上把内容写入内存的 ByteArrayOutputStream，然后存入 generatedSources 这个 Map。
+     *
+     *
+     * 继承体系：
+     * ────────────────────────────────────────────────────────────
+     *   ForwardingJavaFileManager<StandardJavaFileManager>
+     *       ↑
+     *       │ 装饰器模式 —— 所有方法默认透传给被包装的 fileManager
+     *       │ 我们只重写 getJavaFileForOutput() 这一个方法
+     *       │
+     *   GeneratedFileManager
+     */
     static class GeneratedFileManager extends ForwardingJavaFileManager<StandardJavaFileManager> {
+
+        /**
+         * 收集所有生成的源文件
+         * key = "test.UserFactory"（全限定类名）
+         * val = 源文件完整内容
+         * LinkedHashMap 保持插入顺序，方便调试
+         */
         final Map<String, String> generatedSources = new LinkedHashMap<>();
 
         GeneratedFileManager(StandardJavaFileManager fileManager) {
-            super(fileManager);
+            super(fileManager);  // 传给父类 ForwardingJavaFileManager，后续所有未重写的方法都透传
         }
 
+        /**
+         * javac/Filer 需要输出一个文件时，会调用这个方法。
+         *
+         * 调用时机：
+         *   1. 注解处理器调用 filer.createSourceFile("test.UserFactory") 时
+         *      → kind=SOURCE, className="test.UserFactory"
+         *   2. javac 写 .class 文件时
+         *      → kind=CLASS, 不拦截，透传给原 fileManager 写到磁盘
+         *
+         * @param location  输出位置（SOURCE_OUTPUT / CLASS_OUTPUT / NATIVE_HEADER_OUTPUT）
+         * @param className 全限定类名，如 "test.UserFactory"
+         * @param kind      文件类型（SOURCE=源码, CLASS=字节码, HTML=文档, OTHER=其他）
+         * @param sibling   同包下的另一个文件（用于确定输出目录，通常为 null）
+         * @return 一个 JavaFileObject，javac 会往里面写内容
+         */
         @Override
-        public JavaFileObject getJavaFileForOutput(Location location, String className,
-                                                    JavaFileObject.Kind kind, FileObject sibling) throws IOException {
+        public JavaFileObject getJavaFileForOutput(
+                Location location,           // 输出位置，如 SOURCE_OUTPUT
+                String className,            // 全限定类名，如 "test.UserFactory"
+                JavaFileObject.Kind kind,    // 文件类型：SOURCE / CLASS / HTML / OTHER
+                FileObject sibling           // 同包参考文件，用于确定输出路径
+        ) throws IOException {
             if (kind == JavaFileObject.Kind.SOURCE) {
+                // ★ 关键拦截点：只有 .java 源文件才拦截
+                //    注解处理器(DBProcess) 通过 Filer API 生成的 Factory 会走这里
+                //    返回一个 GeneratedSource —— 内存里的虚拟文件
                 return new GeneratedSource(className);
             }
+            // .class 文件不拦截，透传给标准 FileManager 写到 target/test-classes/
             return super.getJavaFileForOutput(location, className, kind, sibling);
         }
 
+        // ============================================================
+        // 内部类：内存中的生成源文件
+        // ============================================================
+
+        /**
+         * 一个 "假的" Java 源文件，内容不落磁盘，全部存入内存的 ByteArrayOutputStream。
+         *
+         * javac 写入流程：
+         *   1. javac 调用 openOutputStream() → 拿到 baos
+         *   2. javac 往 baos 里写源代码字节（JavaPoet 生成的 "public class XXXFactory ..."）
+         *   3. javac 关闭流
+         *   4. 后续 javac 可能调用 getCharContent() 回读内容做二次处理
+         *      → 此时我们把 baos 转成字符串，存入 generatedSources map
+         */
         class GeneratedSource extends SimpleJavaFileObject {
+
+            /** 内存字节缓冲区 —— 替代磁盘文件，javac 写的数据全部存在这里 */
             private final ByteArrayOutputStream baos = new ByteArrayOutputStream();
 
+            /**
+             * @param className 全限定类名，如 "test.UserFactory"
+             *                  构造 URI 时把 . 替换成 / 来模拟文件路径
+             */
             GeneratedSource(String className) {
-                super(URI.create("generated:///" + className.replace('.', '/') + ".java"), Kind.SOURCE);
+                // SimpleJavaFileObject 需要 URI（标识文件位置）+ Kind（文件类型）
+                // URI 格式："generated:///test/UserFactory.java"
+                // "generated:///" 是自定义 scheme，不需要真实存在，仅用于标识
+                super(URI.create("generated:///" + className.replace('.', '/') + ".java"),
+                      Kind.SOURCE);
             }
 
+            /**
+             * javac 写文件时调用。返回 baos，而不是 FileOutputStream。
+             *
+             * 这样 JavaPoet 写出的 "public class UserFactory ..." 代码，
+             * 不会落到磁盘，而是存在 baos 这个内存缓冲区里。
+             */
             @Override
             public OutputStream openOutputStream() {
                 return baos;
             }
 
+            /**
+             * javac 读文件内容时调用（比如用于二次编译 或 生成后检查）。
+             *
+             * 此时 baos 里已经有 JavaPoet 写入的完整源码了，
+             * 我们把它转成 String，顺便存入 generatedSources map，
+             * 这样测试代码就能通过 map 拿到生成内容做断言。
+             */
             @Override
             public CharSequence getCharContent(boolean ignoreEncodingErrors) {
                 String content = baos.toString(StandardCharsets.UTF_8);
-                // Filer API 写入后自动将内容存入 map
+                // ★ 把生成内容登记到外部类的 map 中
+                //    key 示例: "test.UserFactory"
                 generatedSources.put(getQualifiedName(), content);
                 return content;
             }
 
-            /** 获取全限定类名，避免与 FileObject.getName() 冲突 */
+            /**
+             * 从 URI 中反推出全限定类名。
+             * URI 示例: "generated:///test/UserFactory.java"
+             * → 去掉 "generated:///"  → "test/UserFactory.java"
+             * → / 替换为 .            → "test.UserFactory.java"
+             * → 去掉 .java             → "test.UserFactory"
+             *
+             * 方法名用 getQualifiedName 而非 getName，是因为 JDK 25 中
+             * FileObject 接口已有 getName() 方法（返回简单文件名），
+             * 两者签名冲突会导致编译错误。
+             */
             String getQualifiedName() {
-                return uri.getPath().replace("/", ".").replace(".java", "").replaceAll("^\\.+", "");
+                return uri.getPath()           // "/test/UserFactory.java"（去掉 scheme 和 host）
+                    .replace("/", ".")         // "test.UserFactory.java"
+                    .replace(".java", "")      // "test.UserFactory"
+                    .replaceAll("^\\.+", "");  // 去掉开头可能的 "."（极端情况兜底）
             }
         }
     }
