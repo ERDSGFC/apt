@@ -35,34 +35,15 @@
             <groupId>com.squareup</groupId>
             <artifactId>javapoet</artifactId>
         </dependency>
+        <!-- 测试依赖 -->
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
     <build>
         <plugins>
-            <plugin>
-                <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-compiler-plugin</artifactId>
-                <configuration>
-                    <release>25</release>
-                    <source>25</source>
-                    <parameters>true</parameters>
-                    <annotationProcessors>
-                        <annotationProcessor>com.qin.commons.DBProcess</annotationProcessor>
-                    </annotationProcessors>
-                    <annotationProcessorPaths>
-                        <path>
-                            <groupId>com.qin.hi</groupId>
-                            <artifactId>apt-annotations</artifactId>
-                        </path>
-                    </annotationProcessorPaths>
-                    <!--                    <annotationProcessorPaths>-->
-                    <!--                        <path>-->
-                    <!--                            <groupId>org.projectlombok</groupId>-->
-                    <!--                            <artifactId>lombok</artifactId>-->
-                    <!--                            <version>${lombok.version}</version>-->
-                    <!--                        </path>-->
-                    <!--                    </annotationProcessorPaths>-->
-                </configuration>
-            </plugin>
         </plugins>
     </build>
 </project>

@@ -14,7 +14,7 @@ import java.util.*;
 
 // 1. 利用 AutoService 自动注册这个处理器到 javac 编译器中
 @AutoService(Processor.class)
-@SupportedAnnotationTypes("com.qin.commons.annotations.DbResult")
+@SupportedAnnotationTypes("com.qin.hi.annotations.DbResult")
 // 3. 支持最新的 Java 版本
 @SupportedSourceVersion(SourceVersion.RELEASE_25)
 public class DBProcess extends AbstractProcessor {
@@ -27,17 +27,25 @@ public class DBProcess extends AbstractProcessor {
         super.init(processingEnv);
         this.filer = processingEnv.getFiler();
         this.messager = processingEnv.getMessager();
-        Types typeUtils = processingEnv.getTypeUtils();
-        Elements elementUtils = processingEnv.getElementUtils();
+        messager.printMessage(Diagnostic.Kind.NOTE, "DBProcess 初始化完成");
     }
 
     @Override
     public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment roundEnv) {
-        messager.printMessage(Diagnostic.Kind.NOTE, "进入process");
-        // 4. 遍历所有被打上了 @GenerateFactory 注解的类
+
+        // 调试 命令 mvnDebug clean compile -pl query -am
+        // mvnDebug 等价于先设置环境变量再调 mvn：
+//        MAVEN_DEBUG_OPTS="-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=8000"
+//        mvn $MAVEN_DEBUG_OPTS clean compile -pl query -am
+        messager.printMessage(Diagnostic.Kind.NOTE, "========== process() 开始 ==========");
+        messager.printMessage(Diagnostic.Kind.NOTE, "当前轮注解: " + annotations);
+        messager.printMessage(Diagnostic.Kind.NOTE, "标注的元素数: " + roundEnv.getElementsAnnotatedWith(DbResult.class).size());
+        // 4. 遍历所有被打上了 @DbResult 注解的类
         for (Element element : roundEnv.getElementsAnnotatedWith(DbResult.class)) {
+            messager.printMessage(Diagnostic.Kind.NOTE, "发现元素: " + element.getSimpleName() + " (类型: " + element.getKind() + ")");
+
             if (element.getKind() != ElementKind.RECORD && element.getKind() != ElementKind.CLASS) {
-                messager.printMessage(Diagnostic.Kind.ERROR, "@GenerateFactory 只能作用于 Class 或 Record 上", element);
+                messager.printMessage(Diagnostic.Kind.ERROR, "@DbResult 只能作用于 Class 或 Record 上", element);
                 return true;
             }
 
@@ -49,6 +57,7 @@ public class DBProcess extends AbstractProcessor {
                 messager.printMessage(Diagnostic.Kind.ERROR, "无法生成工厂类: " + e.getMessage(), element);
             }
         }
+        messager.printMessage(Diagnostic.Kind.NOTE, "========== process() 结束 ==========");
         return true; // 返回 true 代表这些注解已经被我消费了，后面的处理器不用看了
     }
 
@@ -57,6 +66,8 @@ public class DBProcess extends AbstractProcessor {
         String packageName = processingEnv.getElementUtils().getPackageOf(typeElement).getQualifiedName().toString();
         String className = typeElement.getSimpleName().toString();
         String factoryClassName = className + "Factory";
+
+        messager.printMessage(Diagnostic.Kind.NOTE, ">>> 开始生成: " + packageName + "." + factoryClassName);
 
         // 查找全参构造函数
         ExecutableElement constructor = null;
@@ -69,7 +80,12 @@ public class DBProcess extends AbstractProcessor {
             }
         }
 
-        if (constructor == null) return;
+        if (constructor == null) {
+            messager.printMessage(Diagnostic.Kind.WARNING, "未找到构造函数，跳过: " + className);
+            return;
+        }
+
+        messager.printMessage(Diagnostic.Kind.NOTE, "构造函数参数数: " + constructor.getParameters().size());
 
         // 6. 开始利用 JavaPoet 组装 create 方法的方法体
         // 目标效果：return new User((Long)args[0], (String)args[1], (Integer)args[2]);
@@ -77,8 +93,10 @@ public class DBProcess extends AbstractProcessor {
         List<? extends VariableElement> parameters = constructor.getParameters();
         for (int i = 0; i < parameters.size(); i++) {
             VariableElement param = parameters.get(i);
+            String paramType = param.asType().toString();
+            messager.printMessage(Diagnostic.Kind.NOTE, "  参数[" + i + "]: " + param.getSimpleName() + " -> " + paramType);
             // 强转代码拼接
-            codeBuilder.append("(").append(param.asType().toString()).append(") args[").append(i).append("]");
+            codeBuilder.append("(").append(paramType).append(") args[").append(i).append("]");
             if (i < parameters.size() - 1) {
                 codeBuilder.append(", ");
             }
@@ -96,10 +114,10 @@ public class DBProcess extends AbstractProcessor {
                 .addStatement(codeBuilder.toString())
                 .build();
 
-        // 接口泛型对齐 GenericFactory<User>
-        TypeName interfaceType = ParameterizedTypeName.get(ClassName.get(DbResult.class), TypeName.get(typeElement.asType()));
+        // 接口泛型对齐 ProcessHandler<LoginRecord>
+        TypeName interfaceType = ParameterizedTypeName.get(ClassName.get("com.qin.hi", "ProcessHandler"), TypeName.get(typeElement.asType()));
 
-        // 构建类：public class UserFactory implements GenericFactory<User>
+        // 构建类：public class XXXFactory implements ProcessHandler<XXX>
         TypeSpec factoryClass = TypeSpec.classBuilder(factoryClassName)
                 .addModifiers(Modifier.PUBLIC, Modifier.FINAL)
                 .addSuperinterface(interfaceType)
@@ -110,5 +128,7 @@ public class DBProcess extends AbstractProcessor {
         JavaFile.builder(packageName, factoryClass)
                 .build()
                 .writeTo(filer);
+
+        messager.printMessage(Diagnostic.Kind.NOTE, ">>> 生成完毕: " + factoryClassName);
     }
 }

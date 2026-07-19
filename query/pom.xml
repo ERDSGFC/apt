@@ -56,8 +56,15 @@
                     <source>25</source>
                     <parameters>true</parameters>
                     <annotationProcessors>
-                        <annotationProcessor>com.qin.commons.DBProcess</annotationProcessor>
+                        <annotationProcessor>com.qin.hi.DBProcess</annotationProcessor>
                     </annotationProcessors>
+                    <annotationProcessorPaths>
+                        <path>
+                            <groupId>com.qin.hi</groupId>
+                            <artifactId>apt-core</artifactId>
+                            <version>1.0-SNAPSHOT</version>
+                        </path>
+                    </annotationProcessorPaths>
                 </configuration>
             </plugin>
         </plugins>
