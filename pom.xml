@@ -88,9 +88,9 @@
       </dependency>
       <!-- 优雅生成 Java 代码的利器 -->
       <dependency>
-        <groupId>com.squareup</groupId>
+        <groupId>com.palantir.javapoet</groupId>
         <artifactId>javapoet</artifactId>
-        <version>1.13.0</version>
+        <version>0.17.0</version>
       </dependency>
     </dependencies>
   </dependencyManagement>

@@ -31,8 +31,9 @@
             <scope>provided</scope>
         </dependency>
         <!-- 优雅生成 Java 代码的利器 -->
+        <!-- https://github.com/palantir/javapoet -->
         <dependency>
-            <groupId>com.squareup</groupId>
+            <groupId>com.palantir.javapoet</groupId>
             <artifactId>javapoet</artifactId>
         </dependency>
         <!-- 测试依赖 -->
