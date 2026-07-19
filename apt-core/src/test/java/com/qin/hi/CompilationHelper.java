@@ -100,31 +100,165 @@ public final class CompilationHelper {
             JavaFileObject sourceFile =
                     SimpleJavaFileObject.forSource(URI.create(simpleName + ".java"), sourceCode);
 
-            // 编译选项
-            String release = System.getProperty("java.specification.version", "25");
-            List<String> options = new ArrayList<>();
-            options.add("--release");
-            options.add(release);
-            if (!classpath.isEmpty()) {
-                options.add("-classpath");
-                options.add(String.join(File.pathSeparator, classpath));
-            }
+            List<String> options = buildOptions(classpath);
 
             JavaCompiler.CompilationTask task = compiler.getTask(
                     null, gfm, diagnostics, options, null, List.of(sourceFile));
-
             task.setProcessors(Arrays.asList(processors));
 
             boolean success = task.call();
-
-            diagnostics.getDiagnostics().forEach(d ->
-                    System.out.println("  [编译诊断] " + d.getKind() + ": " + d.getMessage(null)));
-
-            if (!success) {
-                System.out.println("编译失败 (可能是故意测试边界情况，继续收集生成的源文件)");
-            }
+            printDiagnostics(diagnostics, success);
 
             return gfm.generatedSources;
+        }
+    }
+
+    // ============================================================
+    // 从 .java 文件编译
+    // ============================================================
+
+    /**
+     * 编译磁盘上的 .java 文件，返回内存中捕获的生成 .java 文件。
+     * classpath 自动取当前 JVM 运行时。
+     *
+     * @param javaFile   磁盘上的 .java 源文件
+     * @param processors 注解处理器
+     * @return 全限定类名 → 生成源文件内容
+     */
+    public static Map<String, String> compileFile(Path javaFile,
+                                                   Processor... processors) throws IOException {
+        return compileFile(javaFile, runtimeClasspath(), processors);
+    }
+
+    /**
+     * 编译磁盘上的 .java 文件，返回内存中捕获的生成 .java 文件。
+     *
+     * @param javaFile   磁盘上的 .java 源文件
+     * @param classpath  编译 classpath
+     * @param processors 注解处理器
+     * @return 全限定类名 → 生成源文件内容
+     */
+    public static Map<String, String> compileFile(Path javaFile,
+                                                   List<String> classpath,
+                                                   Processor... processors) throws IOException {
+        Objects.requireNonNull(processors, "至少需要一个注解处理器");
+        if (processors.length == 0) throw new IllegalArgumentException("至少需要一个注解处理器");
+
+        JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
+        if (compiler == null) throw new IllegalStateException("请使用 JDK 而非 JRE 运行测试");
+
+        DiagnosticCollector<JavaFileObject> diagnostics = new DiagnosticCollector<>();
+
+        try (StandardJavaFileManager fm =
+                     compiler.getStandardFileManager(diagnostics, null, StandardCharsets.UTF_8)) {
+
+            Files.createDirectories(DEFAULT_CLASS_OUTPUT);
+            fm.setLocation(StandardLocation.CLASS_OUTPUT, List.of(DEFAULT_CLASS_OUTPUT.toFile()));
+
+            // 装饰：拦截生成的 .java 文件到内存
+            GeneratedFileManager gfm = new GeneratedFileManager(fm);
+
+            // 从磁盘读取 .java 文件（而非字符串）
+            Iterable<? extends JavaFileObject> sourceFiles = fm.getJavaFileObjects(javaFile);
+
+            List<String> options = buildOptions(classpath);
+
+            JavaCompiler.CompilationTask task = compiler.getTask(
+                    null, gfm, diagnostics, options, null, sourceFiles);
+            task.setProcessors(Arrays.asList(processors));
+
+            boolean success = task.call();
+            printDiagnostics(diagnostics, success);
+
+            return gfm.generatedSources;
+        }
+    }
+
+    /**
+     * 编译磁盘上的 .java 文件，并将生成的 .java 文件输出到指定目录。
+     * classpath 自动取当前 JVM 运行时。
+     *
+     * <pre>{@code
+     *   // 编译 User.java，生成文件落到 target/generated/
+     *   CompilationHelper.compileFile(
+     *       Path.of("src/main/java/com/example/User.java"),
+     *       Path.of("target/generated"),
+     *       new DBProcess());
+     * }</pre>
+     *
+     * @param javaFile     磁盘上的 .java 源文件
+     * @param sourceOutput 生成的 .java 文件输出目录
+     * @param processors   注解处理器
+     */
+    public static void compileFile(Path javaFile, Path sourceOutput,
+                                    Processor... processors) throws IOException {
+        compileFile(javaFile, sourceOutput, runtimeClasspath(), processors);
+    }
+
+    /**
+     * 编译磁盘上的 .java 文件，并将生成的 .java 文件输出到指定目录。
+     *
+     * @param javaFile     磁盘上的 .java 源文件
+     * @param sourceOutput 生成的 .java 文件输出目录
+     * @param classpath    编译 classpath
+     * @param processors   注解处理器
+     */
+    public static void compileFile(Path javaFile, Path sourceOutput,
+                                    List<String> classpath,
+                                    Processor... processors) throws IOException {
+        Objects.requireNonNull(processors, "至少需要一个注解处理器");
+        if (processors.length == 0) throw new IllegalArgumentException("至少需要一个注解处理器");
+
+        JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
+        if (compiler == null) throw new IllegalStateException("请使用 JDK 而非 JRE 运行测试");
+
+        DiagnosticCollector<JavaFileObject> diagnostics = new DiagnosticCollector<>();
+
+        try (StandardJavaFileManager fm =
+                     compiler.getStandardFileManager(diagnostics, null, StandardCharsets.UTF_8)) {
+
+            Files.createDirectories(DEFAULT_CLASS_OUTPUT);
+            fm.setLocation(StandardLocation.CLASS_OUTPUT, List.of(DEFAULT_CLASS_OUTPUT.toFile()));
+
+            // ★ 关键：指定生成源文件的输出目录 → 落到磁盘
+            Files.createDirectories(sourceOutput);
+            fm.setLocation(StandardLocation.SOURCE_OUTPUT, List.of(sourceOutput.toFile()));
+
+            Iterable<? extends JavaFileObject> sourceFiles = fm.getJavaFileObjects(javaFile);
+
+            List<String> options = buildOptions(classpath);
+
+            JavaCompiler.CompilationTask task = compiler.getTask(
+                    null, fm, diagnostics, options, null, sourceFiles);
+            task.setProcessors(Arrays.asList(processors));
+
+            boolean success = task.call();
+            printDiagnostics(diagnostics, success);
+        }
+    }
+
+    // ============================================================
+    // 内部工具
+    // ============================================================
+
+    private static List<String> buildOptions(List<String> classpath) {
+        String release = System.getProperty("java.specification.version", "25");
+        List<String> options = new ArrayList<>();
+        options.add("--release");
+        options.add(release);
+        if (!classpath.isEmpty()) {
+            options.add("-classpath");
+            options.add(String.join(File.pathSeparator, classpath));
+        }
+        return options;
+    }
+
+    private static void printDiagnostics(DiagnosticCollector<JavaFileObject> diagnostics,
+                                          boolean success) {
+        diagnostics.getDiagnostics().forEach(d ->
+                System.out.println("  [编译诊断] " + d.getKind() + ": " + d.getMessage(null)));
+        if (!success) {
+            System.out.println("编译失败 (可能是故意测试边界情况，继续收集生成的源文件)");
         }
     }
 
