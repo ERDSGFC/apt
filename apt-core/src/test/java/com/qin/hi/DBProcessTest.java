@@ -201,6 +201,12 @@ class DBProcessTest {
         try (StandardJavaFileManager fileManager =
                      compiler.getStandardFileManager(diagnostics, null, StandardCharsets.UTF_8)) {
 
+            // ③½ 指定 .class 输出到临时目录，避免污染项目根目录
+            //      不设置的话 javac 默认写到当前工作目录(apt-core/)，会跟 pom.xml 堆在一起
+            Path classOutput = Files.createTempDirectory("apt-test-");
+            classOutput.toFile().deleteOnExit();
+            fileManager.setLocation(StandardLocation.CLASS_OUTPUT, List.of(classOutput.toFile()));
+
             // ④ 用自定义的 GeneratedFileManager 包一层
             //    目的：拦截 javac 写出的 .java 文件（即 DBProcess 生成的 Factory）
             //    ForwardingJavaFileManager 是装饰器模式——所有方法默认透传给被包装的 fileManager
